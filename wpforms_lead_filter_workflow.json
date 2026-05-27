@@ -1,0 +1,340 @@
+{
+  "name": "WPForms Lead Filter — Claude AI Spam Detector",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wpforms-lead",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook",
+      "name": "WPForms Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "wpforms-lead-webhook"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "field-name",
+              "name": "name",
+              "value": "={{ $json.body?.fields?.['your-name'] ?? $json.body?.fields?.['name'] ?? $json.body?.['your-name'] ?? $json.body?.name ?? 'Unknown' }}",
+              "type": "string"
+            },
+            {
+              "id": "field-email",
+              "name": "email",
+              "value": "={{ $json.body?.fields?.['email'] ?? $json.body?.fields?.['email-address'] ?? $json.body?.email ?? 'unknown@unknown.com' }}",
+              "type": "string"
+            },
+            {
+              "id": "field-company",
+              "name": "company",
+              "value": "={{ $json.body?.fields?.['company'] ?? $json.body?.fields?.['company-name'] ?? $json.body?.company ?? 'Not provided' }}",
+              "type": "string"
+            },
+            {
+              "id": "field-message",
+              "name": "message",
+              "value": "={{ $json.body?.fields?.['message'] ?? $json.body?.fields?.['your-message'] ?? $json.body?.message ?? 'No message' }}",
+              "type": "string"
+            },
+            {
+              "id": "field-timestamp",
+              "name": "submittedAt",
+              "value": "={{ new Date().toISOString() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-extract",
+      "name": "Extract Form Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "YOUR_ANTHROPIC_API_KEY"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-haiku-4-5-20251001\",\n  \"max_tokens\": 256,\n  \"system\": \"You are a lead quality filter for a professional services business. You MUST return ONLY a raw JSON object — no markdown, no backticks, no extra text before or after. Just the JSON.\",\n  \"messages\": [{\n    \"role\": \"user\",\n    \"content\": \"Analyse this contact form submission and classify it as legitimate or spam.\\n\\nName: {{ $json.name }}\\nEmail: {{ $json.email }}\\nCompany: {{ $json.company }}\\nMessage: {{ $json.message }}\\n\\nSpam signals to watch for: selling services, marketing offers, vague generic intros, bulk email domains (gmail/yahoo for businesses), generic pitches, unsolicited vendor outreach, link building requests, SEO offers, anything that sounds like it was copy-pasted.\\n\\nLegitimate signals: specific project questions, asking about your services or pricing, mentioning a real business need, references to their actual situation, professional tone with a clear ask, business email domain.\\n\\nReturn ONLY this JSON (no markdown, no backticks):\\n{\\\"result\\\": \\\"legitimate\\\" or \\\"spam\\\", \\\"score\\\": <integer 0-100 where 100 means definitely legitimate>, \\\"reason\\\": \\\"<one sentence explaining the classification>\\\"}\"\n  }]\n}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "node-claude",
+      "name": "Claude AI — Lead Classifier",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Claude response and merge with form fields\nconst item    = $input.first();\nconst raw     = item.json;\nconst form    = $('Extract Form Fields').first().json;\n\n// Claude API response: raw.content[0].text\nlet text = '';\nif (Array.isArray(raw.content) && raw.content[0]?.text) {\n  text = raw.content[0].text;\n} else if (typeof raw.text === 'string') {\n  text = raw.text;\n} else {\n  text = JSON.stringify(raw);\n}\n\n// Strip accidental markdown fences\ntext = text.replace(/^```json\\s*/i,'').replace(/^```\\s*/i,'').replace(/\\s*```$/i,'').trim();\n\nlet parsed = {};\ntry {\n  parsed = JSON.parse(text);\n} catch (e) {\n  // Try regex fallback\n  const match = text.match(/\\{[\\s\\S]*\\}/);\n  if (match) { try { parsed = JSON.parse(match[0]); } catch(_) {} }\n  if (!parsed.result) {\n    parsed = { result: 'legitimate', score: 50, reason: 'Claude parse failed — manual review needed', _error: true };\n  }\n}\n\nconst score  = typeof parsed.score === 'number' ? parsed.score : 50;\nconst result = typeof parsed.result === 'string' ? parsed.result.toLowerCase().trim() : 'legitimate';\n\nreturn [{ json: {\n  // Form data\n  name:         form.name         || '',\n  email:        form.email        || '',\n  company:      form.company      || '',\n  message:      form.message      || '',\n  submittedAt:  form.submittedAt  || new Date().toISOString(),\n  // AI classification\n  aiResult:     result,\n  aiScore:      score,\n  aiReason:     parsed.reason     || '',\n  // Decision helper — legitimate AND score >= 70\n  isLegitimate: result === 'legitimate' && score >= 70,\n  _aiError:     parsed._error     || false\n}}];"
+      },
+      "id": "node-parse",
+      "name": "Parse Claude Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "legit-check",
+              "leftValue": "={{ $json.isLegitimate }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "node-if",
+      "name": "Is Legitimate Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "YOUR_EMAIL@example.com",
+        "subject": "=🟢 New Lead: {{ $json.name }} from {{ $json.company }}  (Score: {{ $json.aiScore }}/100)",
+        "emailType": "html",
+        "message": "=<div style=\"font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;\">\n  <div style=\"background: #16a34a; padding: 16px 24px; border-radius: 8px 8px 0 0;\">\n    <h2 style=\"color: white; margin: 0;\">✅ New Legitimate Lead</h2>\n    <p style=\"color: #dcfce7; margin: 4px 0 0;\">Score: {{ $json.aiScore }}/100 — {{ $json.aiReason }}</p>\n  </div>\n  <div style=\"background: #f9fafb; padding: 24px; border: 1px solid #e5e7eb; border-top: none;\">\n    <table style=\"width: 100%; border-collapse: collapse;\">\n      <tr><td style=\"padding: 8px 0; color: #6b7280; width: 120px;\">Name</td><td style=\"padding: 8px 0; font-weight: 600;\">{{ $json.name }}</td></tr>\n      <tr><td style=\"padding: 8px 0; color: #6b7280;\">Email</td><td style=\"padding: 8px 0;\"><a href=\"mailto:{{ $json.email }}\">{{ $json.email }}</a></td></tr>\n      <tr><td style=\"padding: 8px 0; color: #6b7280;\">Company</td><td style=\"padding: 8px 0;\">{{ $json.company }}</td></tr>\n      <tr><td style=\"padding: 8px 0; color: #6b7280;\">Submitted</td><td style=\"padding: 8px 0;\">{{ $json.submittedAt }}</td></tr>\n    </table>\n    <div style=\"margin-top: 16px; background: white; border: 1px solid #e5e7eb; border-radius: 6px; padding: 16px;\">\n      <p style=\"color: #6b7280; margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .05em;\">Message</p>\n      <p style=\"margin: 0; line-height: 1.6;\">{{ $json.message }}</p>\n    </div>\n    <div style=\"margin-top: 16px; text-align: center;\">\n      <a href=\"mailto:{{ $json.email }}?subject=Re: Your enquiry\" style=\"display: inline-block; background: #16a34a; color: white; padding: 12px 28px; border-radius: 6px; text-decoration: none; font-weight: 600;\">Reply to {{ $json.name }}</a>\n    </div>\n  </div>\n  <div style=\"padding: 12px 24px; color: #9ca3af; font-size: 12px; text-align: center;\">Filtered by Claude AI · WPForms Lead Engine</div>\n</div>",
+        "options": {}
+      },
+      "id": "node-email-legit",
+      "name": "Email: Notify Legitimate Lead",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1200,
+        160
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CRED_GMAIL",
+          "name": "Gmail"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"received\", \"classified\": \"legitimate\" }",
+        "options": {}
+      },
+      "id": "node-respond-legit",
+      "name": "Respond 200 (Legit)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1440,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Spam Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $json.submittedAt }}",
+            "Name": "={{ $json.name }}",
+            "Email": "={{ $json.email }}",
+            "Company": "={{ $json.company }}",
+            "Message": "={{ $json.message }}",
+            "AI Score": "={{ $json.aiScore }}",
+            "AI Result": "={{ $json.aiResult }}",
+            "Reason": "={{ $json.aiReason }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "node-log-spam",
+      "name": "Log Spam to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        1200,
+        440
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CRED_GSHEETS",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"received\", \"classified\": \"spam\" }",
+        "options": {}
+      },
+      "id": "node-respond-spam",
+      "name": "Respond 200 (Spam)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1440,
+        440
+      ]
+    }
+  ],
+  "connections": {
+    "WPForms Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract Form Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Form Fields": {
+      "main": [
+        [
+          {
+            "node": "Claude AI — Lead Classifier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude AI — Lead Classifier": {
+      "main": [
+        [
+          {
+            "node": "Parse Claude Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Claude Response": {
+      "main": [
+        [
+          {
+            "node": "Is Legitimate Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Legitimate Lead?": {
+      "main": [
+        [
+          {
+            "node": "Email: Notify Legitimate Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Spam to Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email: Notify Legitimate Lead": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 (Legit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Spam to Sheet": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 (Spam)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
